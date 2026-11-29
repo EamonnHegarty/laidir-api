@@ -4,7 +4,27 @@ REST API and MCP server for **Láidir**, a local-first gym tracker.
 TypeScript on AWS Lambda (arm64, `nodejs24.x`), deployed by GitHub Actions via OIDC.
 
 Infrastructure lives in [laidir-infra](https://github.com/EamonnHegarty/laidir-infra).
-This repo owns the Lambda **code** and the **API contract**.
+This repo owns the Lambda **code** (three functions) and the **API contract**.
+
+```mermaid
+flowchart LR
+  app[Láidir app] -- "access token<br/>(mobile client)" --> gw
+  claude[Claude connector] -- "access token<br/>(Claude client, aud = MCP URL)" --> gw
+  subgraph aws[AWS · eu-west-1]
+    gw[API Gateway HTTP API]
+    gw -- "ANY /v1/{proxy+}<br/>JWT authorizer" --> api[api Lambda<br/>src/api]
+    gw -- "GET /health, $default<br/>(no auth)" --> api
+    gw -- "ANY /mcp, /.well-known/*<br/>token checked in the Lambda" --> mcp[mcp Lambda<br/>src/mcp]
+    api --> ddb[(DynamoDB<br/>laidir-prod-data)]
+    mcp --> ddb
+    cognito[Cognito user pool] -- pre sign-up trigger --> signup[signup Lambda<br/>src/signup]
+  end
+  app -- sign in / sign up --> cognito
+  claude -- OAuth --> cognito
+```
+
+`api` and `mcp` share the contract (`schemas/v1`), the store rules and the sync feed, so a write from Claude reaches
+the app on its next pull.
 
 ## Contract
 
@@ -29,6 +49,17 @@ CI fails if they're stale. Breaking entity changes need a new `schema_version` a
 
 ## Layout
 
+```
+src/api/      REST Lambda (laidir-<env>-api): GET /health, /v1/sync, /v1/profile, DELETE /v1/account
+src/mcp/      MCP Lambda (laidir-<env>-mcp): /mcp (Claude connector), /.well-known/oauth-protected-resource
+src/signup/   Cognito pre sign-up trigger (laidir-<env>-signup): app client only, capped accounts
+src/shared/   HTTP helpers (RFC 9457 problems), build info
+catalogue/    Built-in exercise catalogue
+bruno/        Bruno collection for calling prod
+scripts/      esbuild bundling, token helper
+test/         Vitest: handlers + schema fixtures
+```
+
 ## Endpoints
 
 | Route                         | What                                                                                     |
@@ -43,13 +74,38 @@ CI fails if they're stale. Breaking entity changes need a new `schema_version` a
 `/v1` logic when the route key is `ANY /v1/{proxy+}`, and every read and write is keyed on the token's `sub`.
 Writes are conditional on `updated_at` (last writer wins); a retried write reports `applied`.
 
+```mermaid
+sequenceDiagram
+  participant App
+  participant GW as API Gateway
+  participant L as api Lambda
+  participant D as DynamoDB
+  App->>GW: POST /v1/sync {items ≤ 25} + Bearer token
+  GW->>GW: JWT authorizer (issuer, mobile/devtools client)
+  GW->>L: event with verified claims
+  loop each item
+    L->>L: validate against schemas/v1, PK = USER#{sub}
+    L->>D: PutItem if attribute_not_exists(PK) OR updated_at < incoming
+    alt write accepted
+      D-->>L: ok (synced_at = server clock)
+      L-->>App: applied
+    else condition failed (stored copy is newer)
+      D-->>L: the stored item
+      L-->>App: stale + current (or applied, if it's this same write retried)
+    end
+  end
+  App->>GW: GET /v1/sync?cursor=…
+  L->>D: Query GSI2 (sync feed) SK > cursor, writes ≥ 2 s old
+  L-->>App: {items, next_cursor, has_more}
 ```
-src/api/      REST Lambda (laidir-<env>-api): GET /health, /v1/sync, /v1/profile
-src/mcp/      MCP Lambda (laidir-<env>-mcp): /mcp (Claude connector), /.well-known/oauth-protected-resource
-src/shared/   HTTP helpers (RFC 9457 problems), build info
-scripts/      esbuild bundling
-test/         Vitest: handlers + schema fixtures
-```
+
+## Sign-up check
+
+Cognito calls `src/signup/` before creating an account (self sign-up only). It allows the sign-up only when the
+calling client is the app's (`laidir-<env>-mobile`, looked up by name) and the pool has fewer than `MAX_USERS`
+accounts (30 in prod). Other clients, external providers and a full pool get a message on Cognito's page. Accounts
+created by an admin (`admin-create-user`) skip it.
+
 
 ## MCP server (Claude connector)
 
@@ -78,7 +134,26 @@ test/         Vitest: handlers + schema fixtures
   - Writes are validated against `schemas/v1` and stamped with the server clock (strictly after the stored
     `updated_at`, so last-writer-wins keeps them); deletes are tombstones; the app picks them up on its next sync.
 - **Connecting:** Claude → Settings → Connectors → Add custom connector, URL `<api_endpoint>/mcp`, and under
-  advanced settings the `claude_client_id` from laidir-infra (Cognito has no dynamic client registration).
+  advanced settings the `claude_client_id` from laidir-infra (Cognito has no dynamic client registration). Then
+  press **Reconnect** on Claude's "Connection issue" banner: that opens the sign-in page.
+- **Lambda can't stream:** `subscriptions/listen` is declined at once and `tools.listChanged` isn't advertised.
+  Every request logs its method, tool, status and time; requests over 10 s are answered 504.
+
+```mermaid
+sequenceDiagram
+  participant C as Claude
+  participant M as mcp Lambda
+  participant G as Cognito
+  C->>M: POST /mcp (no token)
+  M-->>C: 401 WWW-Authenticate: resource_metadata=…
+  C->>M: GET /.well-known/oauth-protected-resource/mcp
+  M-->>C: resource = {origin}/mcp, authorization_servers = [issuer]
+  C->>G: authorize (PKCE, resource = MCP URL) → user signs in
+  G-->>C: code → token exchange → access token (aud = MCP URL)
+  C->>M: POST /mcp tools/call + Bearer token
+  M->>M: verify JWKS, iss, exp, token_use, client_id, aud
+  M-->>C: tool result (data scoped to the token's sub)
+```
 
 ## Development
 
@@ -114,10 +189,10 @@ acts only on the signed-in user's own data.
 ```
 PR ─► checks: format · lint · spec lint · generated files fresh · typecheck · test · build
 merge to main ─► deploy (GitHub Environment "prod", OIDC role laidir-gha-api-deploy-prod)
-                 build → update-function-code (api, mcp) → wait → smoke test /health, /mcp (401), MCP metadata
+                 build → update-function-code (api, mcp, signup) → wait → smoke test /health, /mcp (401), MCP metadata
 ```
 
-- The deploy role can only update code on the two functions. Terraform owns their configuration.
+- The deploy role can only update code on the three functions. Terraform owns their configuration.
 - The smoke test checks the `x-laidir-version` header equals the merged commit, so it proves the new code is live.
 - Actions are pinned to full commit SHAs; Dependabot keeps them and npm packages current, with a cooldown.
 - Rollback: revert the PR; the deploy runs again.
