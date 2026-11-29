@@ -106,7 +106,6 @@ calling client is the app's (`laidir-<env>-mobile`, looked up by name) and the p
 accounts (30 in prod). Other clients, external providers and a full pool get a message on Cognito's page. Accounts
 created by an admin (`admin-create-user`) skip it.
 
-
 ## MCP server (Claude connector)
 
 `/mcp` is a remote MCP server (Streamable HTTP, stateless, built on `@modelcontextprotocol/server` v2). It serves
