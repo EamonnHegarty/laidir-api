@@ -21,6 +21,15 @@ and names are unique.
 
 ## Consuming it
 
+```mermaid
+flowchart LR
+  json[catalogue/v1/exercises.json<br/>catalogue_version] --> tests[CI: schema + unique<br/>slugs and names]
+  json --> bundle[mcp bundle<br/>search_exercises, names]
+  json -- "pinned SHA<br/>pnpm contract:sync" --> mobile[laidir-mobile<br/>contract/ copy]
+  mobile --> picker[Exercise picker,<br/>names in History]
+  sessions[(Synced Workouts and Routines)] -. "builtin:slug<br/>forever" .-> json
+```
+
 laidir-mobile pins a laidir-api commit SHA and bundles a copy of `v1/exercises.json`.
 Raw URL at a SHA:
 `https://raw.githubusercontent.com/EamonnHegarty/laidir-api/<sha>/catalogue/v1/exercises.json`
