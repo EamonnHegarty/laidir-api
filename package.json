@@ -38,14 +38,14 @@
     "auth:token": "node scripts/token.mjs"
   },
   "dependencies": {
-    "@aws-sdk/client-cognito-identity-provider": "^3.1169.0",
-    "@aws-sdk/client-dynamodb": "^3.1169.0",
-    "@aws-sdk/lib-dynamodb": "^3.1169.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1175.0",
+    "@aws-sdk/client-dynamodb": "^3.1175.0",
+    "@aws-sdk/lib-dynamodb": "^3.1175.0",
     "@aws-sdk/util-dynamodb": "^3.996.9",
     "@modelcontextprotocol/server": "2.4.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
-    "jose": "^6.2.17",
+    "jose": "^6.2.18",
     "zod": "^4.6.7"
   }
 }
