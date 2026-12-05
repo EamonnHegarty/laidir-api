@@ -25,6 +25,8 @@ export const MAX_PUSH_ITEMS = 25;
 export const MAX_BODY_BYTES = 1_048_576;
 /** Stay well under DynamoDB's 400 KB item limit (keys and attribute names count too). */
 export const MAX_ITEM_BYTES = 350_000;
+/** How long the deleted-account marker lives: longer than any access token (60 minutes). */
+export const DELETED_MARKER_SECONDS = 24 * 60 * 60;
 const PULL_LIMIT_DEFAULT = 100;
 const PULL_LIMIT_MAX = 200;
 
@@ -45,6 +47,11 @@ export async function routeV1(
 
   const { method, path } = event.requestContext.http;
   const route = `${method} ${path.replace(/\/+$/, "")}`;
+  // A deleted account's tokens still verify until they expire. Refuse them, except to retry
+  // the deletion itself (a failed DELETE leaves the marker behind).
+  if (route !== "DELETE /v1/account" && (await deps.store().isDeleted(sub))) {
+    return fail(401, "Unauthorized", "This account has been deleted.");
+  }
   switch (route) {
     case "GET /v1/sync":
       return pull(event, sub, deps);
@@ -233,8 +240,13 @@ async function getProfile(sub: string, deps: V1Deps): Promise<APIGatewayProxyStr
 
 /**
  * Deletes the caller's account and every item they have. Order makes a retry safe after any
- * failure: sign out everywhere first (no device can push data back), then the data, then the
- * Cognito user. Each step treats "already gone" as done.
+ * failure, and each step treats "already gone" as done:
+ *   1. sign out everywhere: revokes refresh tokens, so no device or Claude gets a new token;
+ *   2. mark the account deleted: access tokens already issued stay valid for up to 60 minutes,
+ *      and the marker makes /v1 and /mcp refuse them, so nothing can write the data back;
+ *   3. delete the data, then 4. the Cognito user.
+ * A write already past its marker check when step 2 lands can still finish; that window is the
+ * length of one request.
  */
 async function deleteAccount(
   sub: string,
@@ -243,7 +255,9 @@ async function deleteAccount(
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const accounts = deps.accounts();
   await accounts.signOutEverywhere(username);
-  const deleted = await deps.store().deleteAll(sub);
+  const store = deps.store();
+  await store.markDeleted(sub, Math.floor(deps.now().getTime() / 1000) + DELETED_MARKER_SECONDS);
+  const deleted = await store.deleteAll(sub);
   await accounts.deleteUser(username);
   // Counts only: no identifiers in logs.
   console.log(JSON.stringify({ level: "info", msg: "account deleted", items: deleted }));

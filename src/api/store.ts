@@ -42,6 +42,14 @@ export interface Store {
    * `from`/`to` bound `started_at` (inclusive, ISO-8601).
    */
   workouts(sub: string, opts: { from?: string; to?: string; limit: number }): Promise<Entity[]>;
+  /**
+   * Records that the user's account was deleted, until `expiresAt` (epoch seconds, DynamoDB TTL).
+   * Their access tokens stay valid until they expire (up to 60 minutes; neither API Gateway nor
+   * the MCP check sees Cognito revocations), so every request checks this marker first.
+   */
+  markDeleted(sub: string, expiresAt: number): Promise<void>;
+  /** The account was deleted (the marker exists). Strongly consistent. */
+  isDeleted(sub: string): Promise<boolean>;
 }
 
 /** The upper bound for a `<started_at>#<id>` sort key that starts on or before `to`. */
@@ -52,6 +60,9 @@ export const WORKOUT_KEY_MAX = "￿";
 // ---------------------------------------------------------------------------
 
 export const userPk = (sub: string): string => `USER#${sub}`;
+
+/** Deleted-account marker: its own partition, so deleting the user's items never removes it. */
+export const deletedKey = (sub: string) => ({ PK: `DELETED#${sub}`, SK: "ACCOUNT" });
 
 export const sortKey = (type: EntityType, id: string): string =>
   type === "PROFILE" ? "PROFILE" : `${type}#${id}`;
@@ -279,6 +290,28 @@ export class DynamoStore implements Store {
       start = page.LastEvaluatedKey;
     } while (start && items.length < opts.limit);
     return items;
+  }
+
+  async markDeleted(sub: string, expiresAt: number): Promise<void> {
+    await this.client.send(
+      new PutCommand({
+        TableName: this.tableName,
+        // Keys and the TTL only: no GSI attributes, so it never shows up in a feed or history.
+        Item: { ...deletedKey(sub), expires_at: expiresAt },
+      }),
+    );
+  }
+
+  async isDeleted(sub: string): Promise<boolean> {
+    const out = (await this.client.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: deletedKey(sub),
+        ConsistentRead: true,
+        ProjectionExpression: "PK",
+      }),
+    )) as { Item?: Record<string, unknown> };
+    return out.Item !== undefined;
   }
 
   async get(sub: string, type: EntityType, id: string): Promise<Entity | undefined> {
