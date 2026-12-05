@@ -212,6 +212,11 @@ export function createHandler(deps: McpDeps) {
       log("warn", "token rejected", { reason: verified.reason, requestId });
       return unauthorized(metadataUrl, true);
     }
+    // The account was deleted while this token was still valid (see DELETE /v1/account).
+    if (await deps.store().isDeleted(verified.sub)) {
+      log("warn", "token rejected", { reason: "account deleted", requestId });
+      return unauthorized(metadataUrl, true);
+    }
 
     const info = describeRequest(event);
     // subscriptions/listen asks for a stream that stays open; Lambda returns whole responses

@@ -110,6 +110,8 @@ describe("/v1 auth and routing", () => {
       get: () => Promise.reject(new Error("boom")),
       list: () => Promise.reject(new Error("boom")),
       workouts: () => Promise.reject(new Error("boom")),
+      markDeleted: () => Promise.reject(new Error("boom")),
+      isDeleted: () => Promise.reject(new Error("boom")),
     };
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const h = createHandler({
@@ -340,12 +342,30 @@ describe("DELETE /v1/account", () => {
     expect(accounts.calls).toEqual(["signOut cognito-username-a", "delete cognito-username-a"]);
 
     settle();
-    expect(body(await pull({}, SUB_A))).toMatchObject({ items: [] });
-    expect((await handler(v1Event("GET", "/v1/profile"))).statusCode).toBe(404);
+    expect([...store.rows.values()].filter((row) => row.PK === `USER#${SUB_A}`)).toEqual([]);
     expect((body(await pull({}, SUB_B)) as { items: unknown[] }).items).toHaveLength(1);
+    // Marked deleted for a day (clock is 2026-11-16T12:00:00Z), longer than any access token.
+    expect(store.deleted.get(SUB_A)).toBe(Date.parse("2026-11-17T12:00:00.000Z") / 1000);
+    expect(store.deleted.has(SUB_B)).toBe(false);
     // The log line has a count, never an identifier.
     expect(JSON.stringify(logs.mock.calls)).not.toContain(SUB_A);
     logs.mockRestore();
+  });
+
+  it("refuses the deleted account's still-valid access tokens, so nothing is written back", async () => {
+    await push([PROFILE_A, EXERCISE]);
+    await handler(deleteEvent());
+
+    // The same (unexpired) token: API Gateway still accepts it, the API must not.
+    const pushed = await push([exerciseN(1)]);
+    expect(pushed.statusCode).toBe(401);
+    expect(body(pushed)).toMatchObject({ detail: "This account has been deleted." });
+    settle();
+    expect((await pull()).statusCode).toBe(401);
+    expect((await handler(v1Event("GET", "/v1/profile"))).statusCode).toBe(401);
+    expect(store.rows.size).toBe(0);
+    // Other users are unaffected.
+    expect((await push([exerciseN(2)], SUB_B)).statusCode).toBe(200);
   });
 
   it("falls back to the sub when the token has no username claim", async () => {

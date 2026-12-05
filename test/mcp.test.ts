@@ -1,6 +1,6 @@
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { bearerToken, type VerifyConfig, verifyAccessToken } from "../src/mcp/auth.js";
 import { createHandler } from "../src/mcp/index.js";
 import { httpEvent, SUB_A, SUB_B } from "./event.js";
@@ -231,6 +231,18 @@ describe("mcp handler: discovery and auth", () => {
     const res = await handler(mcpEvent({ jsonrpc: "2.0", id: 1, method: "tools/list" }, "nope"));
     expect(res.statusCode).toBe(401);
     expect(res.headers?.["www-authenticate"]).toContain('error="invalid_token"');
+  });
+
+  it("answers a deleted account's still-valid token with 401 invalid_token", async () => {
+    const { handler, store } = setup();
+    await store.markDeleted(SUB_A, 0);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const res = await handler(mcpEvent({ jsonrpc: "2.0", id: 1, method: "tools/list" }, "token-a"));
+    expect(res.statusCode).toBe(401);
+    expect(res.headers?.["www-authenticate"]).toContain('error="invalid_token"');
+    expect(JSON.stringify(warn.mock.calls)).toContain("account deleted");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(SUB_A);
+    warn.mockRestore();
   });
 
   it("404s other paths", async () => {

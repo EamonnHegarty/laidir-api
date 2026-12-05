@@ -58,6 +58,26 @@ describe("DynamoStore", () => {
     expect(input.Item).not.toHaveProperty("GSI1PK");
   });
 
+  it("marks an account deleted in its own partition, with a TTL and no index keys", async () => {
+    const { sent, store } = stub(() => ({}));
+    await store.markDeleted(SUB_A, 1_800_000_000);
+    expect((sent[0] as PutCommand).input).toEqual({
+      TableName: "laidir-test-data",
+      Item: { PK: `DELETED#${SUB_A}`, SK: "ACCOUNT", expires_at: 1_800_000_000 },
+    });
+  });
+
+  it("reads the deleted marker strongly consistently", async () => {
+    const found = stub(() => ({ Item: { PK: `DELETED#${SUB_A}` } }));
+    expect(await found.store.isDeleted(SUB_A)).toBe(true);
+    expect((found.sent[0] as GetCommand).input).toMatchObject({
+      Key: { PK: `DELETED#${SUB_A}`, SK: "ACCOUNT" },
+      ConsistentRead: true,
+    });
+    const missing = stub(() => ({}));
+    expect(await missing.store.isDeleted(SUB_A)).toBe(false);
+  });
+
   it("returns the stored copy (without keys) when the condition fails", async () => {
     const current = { ...EXERCISE, updated_at: "2026-11-16T11:00:00.000Z", name: "Newer" };
     const old = marshall({

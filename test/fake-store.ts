@@ -18,6 +18,17 @@ import {
  */
 export class FakeStore implements Store {
   readonly rows = new Map<string, Record<string, unknown>>();
+  /** Deleted-account markers: sub -> expires_at. Kept apart from `rows` like their own partition. */
+  readonly deleted = new Map<string, number>();
+
+  markDeleted(sub: string, expiresAt: number): Promise<void> {
+    this.deleted.set(sub, expiresAt);
+    return Promise.resolve();
+  }
+
+  isDeleted(sub: string): Promise<boolean> {
+    return Promise.resolve(this.deleted.has(sub));
+  }
 
   put(sub: string, entity: Entity, syncedAt: string): Promise<PutOutcome> {
     const key = `${userPk(sub)}|${sortKey(entity.type, entity.id)}`;
