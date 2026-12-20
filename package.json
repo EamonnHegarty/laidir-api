@@ -11,16 +11,16 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@redocly/cli": "^2.87.0",
-    "@types/aws-lambda": "^8.10.164",
-    "@types/node": "^24.19.4",
+    "@redocly/cli": "^2.91.0",
+    "@types/aws-lambda": "^8.10.165",
+    "@types/node": "^24.19.5",
     "esbuild": "^0.28.2",
-    "eslint": "^10.16.0",
-    "eslint-config-prettier": "^10.1.9",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
     "openapi-typescript": "^7.13.0",
     "prettier": "^3.10.2",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.74.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.2"
   },
   "scripts": {
